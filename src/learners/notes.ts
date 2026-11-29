@@ -1,7 +1,8 @@
 /**
  * The note learner: watches its own agent's trace events, and after each action notes what changed
  * for the agent, once for each property of the thing acted on. It notes the try as soon as the
- * action ends, so the planner knows it was tried, and adds what follows within the next second.
+ * action ends, so the planner knows it was tried, and adds what follows until the next action
+ * starts: at least one second, at most ten.
  * It writes nothing but its own notes.
  */
 
@@ -11,8 +12,10 @@ import { TICKS_PER_SECOND } from "../kernel/clock.ts";
 import type { TraceEvent } from "../kernel/trace.ts";
 import type { Note } from "../planner/planner.ts";
 
-/** How long after an action its effects are looked for. */
-const WINDOW = TICKS_PER_SECOND;
+/** After an action, its effects are looked for until the next action starts, but at least this long… */
+const SHORTEST = TICKS_PER_SECOND;
+/** …and at most this long. */
+const LONGEST = 10 * TICKS_PER_SECOND;
 /** A number that moved less than this did not change, as far as learning goes. */
 const NOTICEABLE = 0.05;
 /** Numbers in a noted effect are kept to this many places. */
@@ -37,9 +40,12 @@ interface Watching {
   readonly before: ReadonlyMap<string, Held>;
 }
 
-/** An action that has ended: noted at once, and settled once its second is up. */
+/** An action that has ended: noted at once, and settled once it is no longer looked at. */
 interface Ended extends Watching {
-  readonly until: number;
+  /** When it ended. */
+  readonly ended: number;
+  /** When the next action started, if one has. */
+  readonly next?: number;
   /** The effects noted when it ended. */
   readonly noted: readonly Condition[];
 }
@@ -104,6 +110,10 @@ function settle(notes: Note[], now: ReadonlyMap<string, Held>, span: Ended, rate
   }
 }
 
+/** The last tick an ended action's effects are looked for. */
+const lastLook = ({ ended, next }: Ended): number =>
+  Math.min(ended + LONGEST, Math.max(ended + SHORTEST, next ?? Number.POSITIVE_INFINITY));
+
 interface NoteLearner {
   readonly learn: (events: readonly TraceEvent[]) => void;
   readonly notes: () => readonly Note[];
@@ -119,7 +129,10 @@ export function createNoteLearner(self: string, rate: number): NoteLearner {
   const own = (): Map<string, Held> =>
     new Map([...held].filter(([, fact]) => fact.subject === self));
 
-  function begin({ action }: Data): void {
+  function begin({ action }: Data, t: number): void {
+    pending.forEach((ended, i) => {
+      if (ended.next === undefined) pending[i] = { ...ended, next: t };
+    });
     const { kind, target } = (action ?? {}) as { kind?: Note["action"]; target?: unknown };
     if (typeof target === "string") aimedAt = target;
     const aim = typeof target === "string" ? target : aimedAt;
@@ -132,15 +145,15 @@ export function createNoteLearner(self: string, rate: number): NoteLearner {
   }
 
   function act(data: Data, t: number): void {
-    if (data.phase === "start") begin(data);
+    if (data.phase === "start") begin(data, t);
     else if (watching) {
-      pending.push({ ...watching, until: t + WINDOW, noted: note(notes, own(), watching, rate) });
+      pending.push({ ...watching, ended: t, noted: note(notes, own(), watching, rate) });
       watching = undefined;
     }
   }
 
   function take({ t, type, data }: TraceEvent): void {
-    for (let next = pending[0]; next && t > next.until; next = pending[0]) {
+    for (let next = pending[0]; next && t > lastLook(next); next = pending[0]) {
       pending.shift();
       settle(notes, own(), next, rate);
     }

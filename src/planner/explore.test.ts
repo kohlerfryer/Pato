@@ -69,17 +69,38 @@ describe("exploring", () => {
     expect(plan({ beliefs, notes: [...tried, note("use", "soft")] })?.skill).toBe("lift");
   });
 
-  it("[S-PLAN-5] does not propose the same try twice, even when its note is not among those shown", () => {
+  it("[S-PLAN-5] does not repeat a try until every try has been made, even when its note is not shown", () => {
     const planner = createStubPlanner("me");
     const ask = () =>
-      planner({ goal: curious, beliefs: [seen("b", "soft")], skills: tryers, notes: [] });
-    expect([ask()?.skill, ask()?.skill, ask()?.skill, ask()?.skill, ask()]).toEqual([
+      planner({ goal: curious, beliefs: [seen("b", "soft")], skills: tryers, notes: [] })?.skill;
+    expect([ask(), ask(), ask(), ask(), ask(), ask()]).toEqual([
       "poke",
       "lift",
       "hop",
       "visit",
-      null,
+      "poke",
+      "lift",
     ]);
+  });
+
+  it("[S-PLAN-5] once all is tried, repeats the least-tried action on the least-tried thing", () => {
+    const tried = (action: Note["action"], property: string, tries: number): Note => ({
+      ...note(action, property),
+      tries,
+    });
+    const notes = [
+      ...["use", "grab", "jump", "move_to"].map((action) =>
+        tried(action as Note["action"], "edible", 1),
+      ),
+      tried("use", "soft", 3),
+      tried("grab", "soft", 1),
+      tried("jump", "soft", 3),
+      tried("move_to", "soft", 3),
+    ];
+    const beliefs = [seen("b", "soft"), seen("c", "edible")];
+    expect(plan({ beliefs, notes })).toMatchObject({ skill: "poke", args: { thing: "c" } });
+    const evened = notes.map((each) => (each.property === "edible" ? { ...each, tries: 5 } : each));
+    expect(plan({ beliefs, notes: evened })).toMatchObject({ skill: "lift", args: { thing: "b" } });
   });
 
   it("[S-PLAN-5] guesses from what the same action did to other things", () => {
@@ -93,12 +114,32 @@ describe("exploring", () => {
     expect(plan({ beliefs: [seen("me", "soft")] })).toBeNull();
   });
 
-  it("[S-PLAN-5] has nothing to try once every action has a note, or with no skill for an action", () => {
-    const all = ["use", "grab", "jump", "move_to"].map((action) =>
-      note(action as Note["action"], "soft"),
-    );
-    expect(plan({ beliefs: [seen("b", "soft")], notes: all })).toBeNull();
+  it("[S-PLAN-5] has nothing to try with no skill for trying anything", () => {
     expect(plan({ beliefs: [seen("b", "soft")], skills: [] })).toBeNull();
+  });
+});
+
+describe("exploring for any goal", () => {
+  const dry: Condition = { subject: "$self", predicate: "wet", op: "is", value: false };
+
+  it("[S-PLAN-9] tries something when no skill or note reaches the goal", () => {
+    expect(plan({ goal: dry, beliefs: [seen("h", "roof")] })).toMatchObject({
+      skill: "poke",
+      args: { thing: "h" },
+    });
+  });
+
+  it("[S-PLAN-9] still takes a way that reaches the goal when there is one", () => {
+    const covered: Skill = {
+      ...tryer("dry_off", "use"),
+      id: "dry_off",
+      params: {},
+      effects: [dry],
+      body: [],
+    };
+    expect(
+      plan({ goal: dry, beliefs: [seen("h", "roof")], skills: [...tryers, covered] })?.skill,
+    ).toBe("dry_off");
   });
 });
 
@@ -169,6 +210,7 @@ describe("planning through notes", () => {
       })?.skill,
     ).toBe("go_in");
     const idle = { ...note("move_to", "roof"), effect: { ...NOTHING } };
-    expect(plan({ goal: NOTHING, beliefs: [seen("h", "roof")], notes: [idle] })).toBeNull();
+    const reached = plan({ goal: NOTHING, beliefs: [seen("h", "roof")], notes: [idle] });
+    expect(reached?.guess).toBeDefined();
   });
 });
