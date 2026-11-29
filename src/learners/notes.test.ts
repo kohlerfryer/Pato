@@ -59,19 +59,43 @@ describe("the note learner", () => {
     expect(learned(eating).map(({ effect }) => effect.predicate)).toEqual(["hunger"]);
   });
 
-  it("[S-LEARN-2] adds what changed up to a second after the action ended, and no more", () => {
+  it("[S-LEARN-2] adds what changed after the action, until the next action starts", () => {
     const slow = [
       ...eating.slice(0, -2),
       end(10, "use"),
-      fact(10 + second, "a wet", false, { source: "body" }),
-      fact(10 + second + 1, "a sleepiness", 0.9, { source: "body" }),
-      later(10 + second + 2),
+      fact(10 + 5 * second, "a wet", false, { source: "body" }),
+      start(10 + 6 * second, "move_to", "c"),
+      fact(10 + 6 * second + 1, "a sleepiness", 0.9, { source: "body" }),
+      later(10 + 7 * second),
     ];
-    const notes = learned(slow);
-    expect(notes.map(({ effect, tries, score }) => [effect.predicate, tries, score])).toEqual([
+    expect(
+      learned(slow).map(({ effect, tries, score }) => [effect.predicate, tries, score]),
+    ).toEqual([
       ["nothing", 1, 0.5],
       ["wet", 1, 1],
     ]);
+  });
+
+  it("[S-LEARN-2] keeps looking for at least a second, even when the next action starts sooner", () => {
+    const quick = [
+      ...eating.slice(0, -2),
+      end(10, "use"),
+      start(12, "move_to", "c"),
+      fact(10 + second, "a wet", false, { source: "body" }),
+      later(10 + 2 * second),
+    ];
+    expect(learned(quick).map(({ effect }) => effect.predicate)).toContain("wet");
+  });
+
+  it("[S-LEARN-2] stops looking ten seconds after the action, even if nothing else starts", () => {
+    const idle = [
+      ...eating.slice(0, -2),
+      end(10, "use"),
+      fact(10 + 10 * second, "a wet", false, { source: "body" }),
+      fact(10 + 10 * second + 1, "a sleepiness", 0.9, { source: "body" }),
+      later(10 + 11 * second),
+    ];
+    expect(learned(idle).map(({ effect }) => effect.predicate)).toEqual(["nothing", "wet"]);
   });
 
   it("[S-LEARN-2] writes a relation to the target as $thing, and leaves out relations to other things", () => {

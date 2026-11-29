@@ -48,34 +48,68 @@ function hunch(action: Kind, notes: readonly Note[]): string {
   return best ? `maybe ${words(best.effect)}` : "no idea";
 }
 
-/**
- * An action not yet tried on a property in view, as a skill to run, or null if none is left. A try
- * counts once it has a note, or once it has been proposed, which `proposed` remembers: the notes
- * shown may not include every try.
- */
-export function explore(
+interface Option {
+  readonly thing: EntityId;
+  readonly property: string;
+  readonly action: Kind;
+  readonly way: Tryer;
+  readonly tries: number;
+}
+
+/** Every action there is a way to try, on every property of every thing in view, in fixed order. */
+function options(
   { beliefs, notes, skills }: Pick<PlanInput, "beliefs" | "notes" | "skills">,
   self: EntityId,
-  proposed: Set<string>,
-): PlanOutput | null {
+  proposed: ReadonlyMap<string, number>,
+): Option[] {
   const ways = tryers(skills);
-  const tried = (action: Kind, property: string): boolean =>
-    proposed.has(`${action} ${property}`) ||
-    notes.some((note) => note.action === action && note.property === property);
+  const tries = (action: Kind, property: string): number =>
+    Math.max(
+      proposed.get(`${action} ${property}`) ?? 0,
+      ...notes
+        .filter((note) => note.action === action && note.property === property)
+        .map((note) => note.tries),
+    );
   const things = [...inView(beliefs, self)].sort(([a], [b]) => (a < b ? -1 : 1));
-  const options = things.flatMap(([thing, properties]) =>
-    [...properties]
-      .sort()
-      .flatMap((property) => ORDER.map((action) => ({ thing, property, action }))),
+  return things.flatMap(([thing, properties]) =>
+    [...properties].sort().flatMap((property) =>
+      ORDER.flatMap((action) => {
+        const way = ways.get(action);
+        return way ? [{ thing, property, action, way, tries: tries(action, property) }] : [];
+      }),
+    ),
   );
-  for (const { thing, property, action } of options) {
-    const way = ways.get(action);
-    if (!way || tried(action, property)) continue;
-    const guess = `${action} the ${property} thing: ${hunch(action, notes)}`;
-    proposed.add(`${action} ${property}`);
-    return { skill: way.skill.id, args: { [way.param]: thing }, guess };
-  }
-  return null;
+}
+
+/** The first untried option; or, once all are tried, the least-tried on the least-tried thing. */
+function pick(all: readonly Option[]): Option | undefined {
+  const untried = all.find(({ tries }) => tries === 0);
+  if (untried) return untried;
+  const total = (thing: EntityId): number =>
+    all.filter((option) => option.thing === thing).reduce((sum, { tries }) => sum + tries, 0);
+  const [first] = [...all].sort((a, b) => total(a.thing) - total(b.thing));
+  const onThing = all.filter((option) => option.thing === first?.thing);
+  return [...onThing].sort((a, b) => a.tries - b.tries)[0];
+}
+
+/**
+ * An action to try on a property in view, as a skill to run, or null if there is no way to try
+ * anything. Untried actions come first, in fixed order. Once all are tried, the least-tried action
+ * on the most curious thing is tried again. A try counts once it has a note or once it has been
+ * proposed, which `proposed` remembers, as the notes shown may not include every try.
+ */
+export function explore(
+  input: Pick<PlanInput, "beliefs" | "notes" | "skills">,
+  self: EntityId,
+  proposed: Map<string, number>,
+): PlanOutput | null {
+  const chosen = pick(options(input, self, proposed));
+  if (!chosen) return null;
+  const { thing, property, action, way } = chosen;
+  const pair = `${action} ${property}`;
+  proposed.set(pair, (proposed.get(pair) ?? 0) + 1);
+  const guess = `${action} the ${property} thing: ${hunch(action, input.notes)}`;
+  return { skill: way.skill.id, args: { [way.param]: thing }, guess };
 }
 
 /** Each note that says something happened, as a skill: try its action on anything with its property. */

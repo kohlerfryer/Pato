@@ -104,9 +104,12 @@ function choose(goal: Condition, search: Search, depth: number): PlanOutput | nu
   return null;
 }
 
-/** A planner for the agent `self`. It remembers which tries it has proposed. */
+/**
+ * A planner for the agent `self`. It explores when curious, and when nothing it knows reaches the
+ * goal. It remembers which tries it has proposed.
+ */
 export function createStubPlanner(self: EntityId): Planner {
-  const proposed = new Set<string>();
+  const proposed = new Map<string, number>();
   return ({ goal, beliefs, skills, notes }) => {
     if (goal.predicate === CURIOSITY) return explore({ beliefs, notes, skills }, self, proposed);
     const ids = beliefs.flatMap((fact) =>
@@ -118,6 +121,7 @@ export function createStubPlanner(self: EntityId): Planner {
       skills: [...[...skills].sort((a, b) => (a.id < b.id ? -1 : 1)), ...noteSkills(notes, skills)],
       entities: [...new Set(ids)].sort(),
     };
-    return choose(grounded(goal, { [SELF]: self }), search, 0);
+    const reached = choose(grounded(goal, { [SELF]: self }), search, 0);
+    return reached ?? explore({ beliefs, notes, skills }, self, proposed);
   };
 }
